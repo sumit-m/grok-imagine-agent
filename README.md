@@ -35,6 +35,26 @@ the panel.
 In the prompt, `@image3` names the third attachment and becomes `<IMAGE_2>`;
 `@eve` names a voice and becomes `<AUDIO_n>` with `--voice eve`.
 
+## The panel on the relay
+
+When it runs as an agent, imagine-agent also publishes its panel to the relay, for
+clients that can't read Buzz Desktop's `custom_harnesses` folder (the web
+client). The event:
+
+- kind `30078` (NIP-78 application data), signed with the agent's own key
+  through `buzz raw publish`, so each agent identity has one current panel;
+- tags `["d", "buzz-composer"]`, `["harness", "imagine"]` and an `alt` text;
+- content `{"v": 1, "harness": "imagine", "label": "Imagine", "composer": {…}}`,
+  where `composer` is the block `install.ps1` writes into `imagine.json`, built
+  from the `models.ini` and `presets.ini` beside imagine, minus the `refresh` commands only Desktop can run.
+
+It is rebuilt every 30 seconds and published again only when it
+changes. A client reads it with
+`{"kinds": [30078], "authors": [<agent pubkey>], "#d": ["buzz-composer"]}`
+and sends requests the same way the Desktop panel does: the prompt as the text
+and the settings in the hidden `["buzz-composer", "imagine", json]` tag.
+`IMAGINE_AGENT_PUBLISH_MENU=0` turns publishing off.
+
 ## Typed commands
 
 Without the panel, the message is an imagine command line:
@@ -54,3 +74,4 @@ and an attached video to `video-extend` / `video-edit` as `--src`.
 | `IMAGINE_CLI` | `imagine.exe` beside the agent, else `imagine` on `PATH` |
 | `BUZZ_CLI` | `buzz` on `PATH` |
 | `IMAGINE_HARNESS_FILE` | the harness file naming this exe |
+| `IMAGINE_AGENT_PUBLISH_MENU` | `1`; `0` stops publishing the panel to the relay |

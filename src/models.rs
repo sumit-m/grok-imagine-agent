@@ -489,24 +489,34 @@ fn read(models_ini: &Path) -> Result<Vec<Model>, String> {
 /// Without image models the file is left as it is. Returns whether it changed.
 pub fn refresh(harness_file: &Path, models_ini: &Path) -> Result<bool, String> {
     let models = read(models_ini)?;
-    let Some((values, voice)) = controls(&models) else {
+    if controls(&models).is_none() {
         return Ok(false);
+    }
+    presets::update_composer(harness_file, |composer| apply_to(composer, &models))
+}
+
+/// [`refresh`] on a composer block in memory. Returns whether it changed.
+pub fn refresh_composer(composer: &mut Value, models_ini: &Path) -> Result<bool, String> {
+    Ok(apply_to(composer, &read(models_ini)?))
+}
+
+fn apply_to(composer: &mut Value, models: &[Model]) -> bool {
+    let Some((values, voice)) = controls(models) else {
+        return false;
     };
-    let modes = modes(&models);
-    presets::update_composer(harness_file, |composer| {
-        let existing = composer
-            .get("controls")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let arranged = arrange(&existing, values, voice);
-        if composer.get("modes") == Some(&modes) && existing == arranged {
-            return false;
-        }
-        composer["modes"] = modes;
-        composer["controls"] = arranged.into();
-        true
-    })
+    let modes = modes(models);
+    let existing = composer
+        .get("controls")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let arranged = arrange(&existing, values, voice);
+    if composer.get("modes") == Some(&modes) && existing == arranged {
+        return false;
+    }
+    composer["modes"] = modes;
+    composer["controls"] = arranged.into();
+    true
 }
 
 /// The aspect ratios the panel offers, in menu order, with their names (as

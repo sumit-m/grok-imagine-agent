@@ -14,6 +14,7 @@ mod models;
 mod presets;
 mod proc;
 mod prompt;
+mod relay_menu;
 mod repo;
 mod strip;
 mod terminal;
@@ -333,8 +334,10 @@ fn main() {
     refresh_panel(&config);
     let work_root = config.work_root.clone();
     std::thread::spawn(move || job::sweep_stale(&work_root));
+    let config = Arc::new(config);
+    relay_menu::spawn(config.clone());
     let agent = Arc::new(Agent {
-        config: Arc::new(config),
+        config,
         stdout: Mutex::new(std::io::stdout()),
         pending: Mutex::new(HashMap::new()),
         seen: Mutex::new(Seen::default()),
