@@ -98,14 +98,40 @@ fn sender_hex(display: &str) -> Option<String> {
     is_hex64(hex).then(|| hex.to_ascii_lowercase())
 }
 
-/// `@<label>` for `<label> (npub: …)`, `nostr:<npub>` for `<npub> (hex: …)`.
+/// A mention as Buzz writes one, a Markdown link to the profile:
+/// `[@<label>](nostr:<npub>)` for `<label> (npub: <npub>, hex: …)`, and with a
+/// short npub as the label for `<npub> (hex: …)`. Buzz shows the profile's
+/// current name in its place.
 fn sender_mention(display: &str) -> Option<String> {
-    if let Some((label, _)) = display.rsplit_once(" (npub: ") {
+    if let Some((label, rest)) = display.rsplit_once(" (npub: ") {
         let label = label.trim();
-        return (!label.is_empty()).then(|| format!("@{label}"));
+        let npub = rest.split_once(',')?.0.trim();
+        return (!label.is_empty() && npub.starts_with("npub1"))
+            .then(|| profile_link(label, npub));
     }
     let npub = display.split_once(" (hex: ")?.0.trim();
-    npub.starts_with("npub1").then(|| format!("nostr:{npub}"))
+    npub.starts_with("npub1")
+        .then(|| profile_link(&short_npub(npub), npub))
+}
+
+/// Escapes the label's ASCII punctuation, as Buzz does, so a name can't add
+/// emphasis, code or links.
+fn profile_link(label: &str, npub: &str) -> String {
+    let mut text = String::from("@");
+    for c in label.chars().filter(|c| *c != '\r' && *c != '\n') {
+        if c.is_ascii_punctuation() && c != '@' {
+            text.push('\\');
+        }
+        text.push(c);
+    }
+    format!("[{text}](nostr:{npub})")
+}
+
+fn short_npub(npub: &str) -> String {
+    match (npub.get(..10), npub.get(npub.len().saturating_sub(4)..)) {
+        (Some(head), Some(tail)) if npub.len() > 16 => format!("{head}…{tail}"),
+        _ => npub.to_string(),
+    }
 }
 
 fn section_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -237,13 +263,18 @@ mod tests {
     #[test]
     fn replies_name_the_sender_by_label_or_npub() {
         let hex = "a".repeat(64);
+        let npub = "npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqwxyz";
         assert_eq!(
-            sender_mention(&format!("Alex Rivera (npub: npub1x, hex: {hex})")).as_deref(),
-            Some("@Alex Rivera")
+            sender_mention(&format!("Alex Rivera (npub: {npub}, hex: {hex})")).as_deref(),
+            Some(format!("[@Alex Rivera](nostr:{npub})").as_str())
         );
         assert_eq!(
-            sender_mention(&format!("npub1x (hex: {hex})")).as_deref(),
-            Some("nostr:npub1x")
+            sender_mention(&format!("A*[b] (npub: {npub}, hex: {hex})")).as_deref(),
+            Some(format!("[@A\\*\\[b\\]](nostr:{npub})").as_str())
+        );
+        assert_eq!(
+            sender_mention(&format!("{npub} (hex: {hex})")).as_deref(),
+            Some(format!("[@npub1qqqqq…wxyz](nostr:{npub})").as_str())
         );
         assert_eq!(sender_mention(&format!("x (hex: {hex})")), None);
     }
