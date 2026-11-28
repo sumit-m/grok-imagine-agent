@@ -46,6 +46,23 @@ impl Request {
     }
 }
 
+/// The imagine commands chat may run: the work ones. Sign-in and `doctor`
+/// stay with whoever runs the server, and `whoami` would put the account's
+/// email in chat. The command must come first: imagine moves leading global
+/// flags after it, which would let a flag carry another command past this.
+const ALLOWED: [&str; 10] = [
+    "generate",
+    "gen",
+    "video",
+    "video-extend",
+    "video-edit",
+    "status",
+    "models",
+    "quota",
+    "version",
+    "help",
+];
+
 pub const USAGE: &str = "Usage: `@imagine <imagine command and flags> [--repo [<repo>:]<path>]`\n\
 e.g. `@imagine gen a red fox --aspect 16:9 --repo assets/` — every imagine flag except `--output` is passed through.";
 
@@ -89,6 +106,16 @@ pub fn parse_request(
     };
     if request.args.is_empty() {
         return Err(USAGE.into());
+    }
+    if !ALLOWED.contains(&request.subcommand()) {
+        return Err(format!(
+            "`{}` isn't available from chat; use one of {}.",
+            request.subcommand(),
+            ALLOWED.join(", ")
+        ));
+    }
+    if request.has_flag("--proxy") {
+        return Err("`--proxy` isn't available from chat.".into());
     }
     if request.repo.is_some() && !request.produces_files() {
         return Err(format!(
@@ -241,6 +268,23 @@ mod tests {
 
     fn parse(content: &str) -> Result<Request, String> {
         parse_request(content, &[], Some("imagine"))
+    }
+
+    #[test]
+    fn chat_runs_only_work_commands() {
+        for refused in [
+            "login",
+            "logout",
+            "whoami",
+            "doctor",
+            "--verbose whoami",
+            "gen a fox --proxy http://x.example",
+        ] {
+            assert!(parse(&format!("@imagine {refused}")).is_err(), "{refused}");
+        }
+        for allowed in ["gen a fox", "video a wave", "quota"] {
+            assert!(parse(&format!("@imagine {allowed}")).is_ok(), "{allowed}");
+        }
     }
 
     #[test]
