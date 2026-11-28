@@ -1,8 +1,12 @@
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
 
 /// How long to keep reading output after the process exits. A child it spawned
 /// (a background worker) can inherit the pipes and hold them open long after.
@@ -52,7 +56,137 @@ fn hide_window(cmd: &mut Command) {
 #[cfg(not(windows))]
 fn hide_window(_cmd: &mut Command) {}
 
-pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> std::io::Result<Output> {
+/// How much of a command's input and output a reported call carries.
+const REPORTED_BYTES: usize = 16 * 1024;
+
+thread_local! {
+    /// The ACP session this thread's commands are reported to, if any.
+    static SESSION: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+static CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Reports every command this thread runs to `session` as an ACP tool call:
+/// its command line and stdin, then its output and exit. buzz-acp passes
+/// them to the owner (encrypted), whose Activity view shows them.
+pub fn report_to(session: &str) {
+    SESSION.with(|s| *s.borrow_mut() = Some(session.to_string()));
+}
+
+pub fn run(cmd: Command, stdin: Option<&str>, timeout: Duration) -> std::io::Result<Output> {
+    let Some(session) = SESSION.with(|s| s.borrow().clone()) else {
+        return execute(cmd, stdin, timeout);
+    };
+    let id = format!("cmd-{}", CALLS.fetch_add(1, Ordering::Relaxed));
+    let line = command_line(&cmd);
+    let mut input = json!({ "command": line });
+    if let Some(text) = stdin {
+        input["stdin"] = clipped(text).into();
+    }
+    report(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": line,
+            "kind": "execute",
+            "status": "in_progress",
+            "rawInput": input,
+        }),
+    );
+    let result = execute(cmd, stdin, timeout);
+    let (status, text, raw) = match &result {
+        Ok(output) => {
+            let mut text = output.combined().trim_end().to_string();
+            let ending = if output.timed_out {
+                format!("timed out after {}s", timeout.as_secs())
+            } else {
+                format!(
+                    "exit code {}",
+                    output.code.map_or("none".into(), |c| c.to_string())
+                )
+            };
+            text = if text.is_empty() {
+                ending
+            } else {
+                format!("{text}\n\n{ending}")
+            };
+            (
+                if output.success {
+                    "completed"
+                } else {
+                    "failed"
+                },
+                text,
+                json!({ "exitCode": output.code, "timedOut": output.timed_out }),
+            )
+        }
+        Err(e) => (
+            "failed",
+            format!("could not start: {e}"),
+            json!({ "isError": true }),
+        ),
+    };
+    report(
+        &session,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "status": status,
+            "content": [{ "type": "content", "content": { "type": "text", "text": clipped(&text) } }],
+            "rawOutput": raw,
+        }),
+    );
+    result
+}
+
+fn report(session: &str, update: Value) {
+    let message = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "sessionId": session, "update": update },
+    });
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{message}");
+    let _ = out.flush();
+}
+
+/// `program args…` as a shell would take it, the program by its file name.
+fn command_line(cmd: &Command) -> String {
+    let program = Path::new(cmd.get_program())
+        .file_name()
+        .unwrap_or(cmd.get_program())
+        .to_string_lossy()
+        .into_owned();
+    std::iter::once(program)
+        .chain(cmd.get_args().map(|arg| quoted(&arg.to_string_lossy())))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quoted(arg: &str) -> String {
+    let plain = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c));
+    if plain {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+fn clipped(text: &str) -> String {
+    if text.len() <= REPORTED_BYTES {
+        return text.to_string();
+    }
+    let mut end = REPORTED_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n… ({} more bytes)", &text[..end], text.len() - end)
+}
+
+fn execute(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> std::io::Result<Output> {
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -124,6 +258,21 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> Drain {
         let _ = tx.send(());
     });
     Drain { bytes, eof }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    #[test]
+    fn a_reported_command_reads_as_typed() {
+        let mut cmd = Command::new("/opt/x/imagine");
+        cmd.args(["generate", "--model", "grok-imagine", "a cat's hat"]);
+        assert_eq!(
+            command_line(&cmd),
+            "imagine generate --model grok-imagine 'a cat'\\''s hat'"
+        );
+    }
 }
 
 #[cfg(all(test, windows))]

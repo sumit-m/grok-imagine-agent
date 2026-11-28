@@ -67,6 +67,14 @@ Every imagine flag except `--output` passes through; `--repo` is the agent's own
 Attached images go to `generate` as `--image`, the first to `video` as its frame,
 and an attached video to `video-extend` / `video-edit` as `--src`.
 
+## Activity
+
+Every command a turn runs (the imagine CLI, `buzz`, `git`) is reported as an
+ACP tool call: its command line and stdin, then its output and exit code, each
+cut at 16 KB. buzz-acp passes them to the owner, encrypted, and the web app's
+Activity tab shows them. Commands outside a turn (the panel refresh) aren't
+reported.
+
 ## Environment
 
 | Variable | Default |

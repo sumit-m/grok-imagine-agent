@@ -158,7 +158,11 @@ impl Agent {
             .map(|event| {
                 let config = self.config.clone();
                 let reply_to = prompt::reply_anchor_for(&event, turn.reply_to.as_deref());
-                std::thread::spawn(move || job::run(&config, &event, reply_to.as_deref()))
+                let session = session.clone();
+                std::thread::spawn(move || {
+                    proc::report_to(&session);
+                    job::run(&config, &event, reply_to.as_deref())
+                })
             })
             .collect();
 
