@@ -64,7 +64,8 @@ const ALLOWED: [&str; 10] = [
 ];
 
 pub const USAGE: &str = "Usage: `@imagine <imagine command and flags> [--repo [<repo>:]<path>]`\n\
-e.g. `@imagine gen a red fox --aspect 16:9 --repo assets/` — every imagine flag except `--output` is passed through.";
+e.g. `@imagine gen a red fox --aspect 16:9 --repo assets/` — every imagine flag except `--output` is passed through. \
+`--repo folder:<name>:<path>` saves to a Folder bound to the channel instead.";
 
 pub fn parse_request(
     content: &str,

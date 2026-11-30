@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::command::{self, Attach, Request};
 use crate::composer;
 use crate::prompt::Event;
-use crate::{proc, repo, strip, terminal};
+use crate::{folder, proc, repo, strip, terminal};
 
 /// A video can take several minutes; imagine waits for it itself.
 const IMAGINE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -383,7 +383,11 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
             message: &message,
             origin: &origin,
         };
-        if let Err(e) = save_to_repo(config, event, work, &spec, &save) {
+        if spec.starts_with(folder::PREFIX) {
+            if let Err(e) = save_to_folder(config, event, work, &spec, &save) {
+                notes.insert(0, format!("Folder save failed: {e}"));
+            }
+        } else if let Err(e) = save_to_repo(config, event, work, &spec, &save) {
             notes.insert(0, format!("Repo save failed: {e}"));
         }
     }
@@ -446,6 +450,26 @@ fn save_to_repo(
     )
     .map(|_| ())
     .inspect_err(|_| annotate_sidecars(save.sidecars, save.origin))
+}
+
+/// Writes the job's files into a Folder bound to the request's channel, with
+/// the sidecars naming it (`folder`) and the sources kept at `.sources/` in
+/// it, as in a repository.
+fn save_to_folder(
+    config: &Config,
+    event: &Event,
+    work: &Path,
+    spec: &str,
+    save: &Save,
+) -> Result<(), String> {
+    let target = folder::resolve(&config.buzz, &event.channel, &event.sender, spec)?;
+    let mut saved_origin = save.origin.clone();
+    saved_origin["folder"] = target.name.clone().into();
+    let sources = source_files(config, work, &mut saved_origin);
+    annotate_sidecars(save.sidecars, &saved_origin);
+    folder::save(&target, save.media, save.sidecars, &sources)
+        .map(|_| ())
+        .inspect_err(|_| annotate_sidecars(save.sidecars, save.origin))
 }
 
 /// Each source upload, fetched again to be committed once per repo at

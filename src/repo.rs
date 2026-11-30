@@ -93,7 +93,7 @@ fn list_owner_repos(buzz: &Path, owner: &str) -> Result<Vec<RepoInfo>, String> {
     serde_json::from_str(out.stdout.trim()).map_err(|e| format!("unreadable repo list: {e}"))
 }
 
-fn channel_members(buzz: &Path, channel: &str) -> Result<Vec<String>, String> {
+pub(crate) fn channel_members(buzz: &Path, channel: &str) -> Result<Vec<String>, String> {
     let mut cmd = proc::command(buzz);
     cmd.args([
         "--format",
@@ -231,7 +231,7 @@ fn validate_path(path: &str) -> Result<String, String> {
 /// A path whose last part has an extension names the image itself (its
 /// extension follows the real image; the sidecar shares its stem). Anything
 /// else is a directory that keeps imagine's file names.
-fn destinations(
+pub(crate) fn destinations(
     path: &str,
     is_existing_folder: impl Fn(&str) -> bool,
     images: &[PathBuf],

@@ -9,6 +9,7 @@
 
 mod command;
 mod composer;
+mod folder;
 mod job;
 mod models;
 mod presets;
