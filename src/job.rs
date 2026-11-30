@@ -435,7 +435,7 @@ fn save_to_repo(
     spec: &str,
     save: &Save,
 ) -> Result<(), String> {
-    let target = repo::resolve_for(&config.buzz, &event.channel, &event.sender, spec)?;
+    let target = repo::resolve_for(&config.buzz, &event.channel, spec)?;
     let mut saved_origin = save.origin.clone();
     saved_origin["repo"] = repo_address(&target.repo).into();
     let sources = source_files(config, work, &mut saved_origin);
@@ -462,7 +462,7 @@ fn save_to_folder(
     spec: &str,
     save: &Save,
 ) -> Result<(), String> {
-    let target = folder::resolve(&config.buzz, &event.channel, &event.sender, spec)?;
+    let target = folder::resolve(&event.channel, spec)?;
     let mut saved_origin = save.origin.clone();
     saved_origin["folder"] = target.name.clone().into();
     let sources = source_files(config, work, &mut saved_origin);
@@ -596,7 +596,7 @@ fn localize_repo_images(
         if !is_repo_ref(&value) {
             continue;
         }
-        let target = repo::resolve_for(&config.buzz, &event.channel, &event.sender, &value)?;
+        let target = repo::resolve_for(&config.buzz, &event.channel, &value)?;
         let dest_dir = work.join(format!("src{}", count + 1));
         std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
         let local = repo::fetch_file(work, &target, &dest_dir)?;

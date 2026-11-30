@@ -54,20 +54,17 @@ fn plain(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// The Folder `spec` (`folder:<name>:<path>`) names, for a request from
-/// `sender` in `channel`, from the environment buzz-agents sets: one bound to
-/// that channel, or (from a DM, say) to a channel `sender` belongs to.
-pub fn resolve(buzz: &Path, channel: &str, sender: &str, spec: &str) -> Result<Target, String> {
+/// The Folder `spec` (`folder:<name>:<path>`) names, for a request in
+/// `channel`, from the environment buzz-agents sets: only one bound to that
+/// channel. A DM has none; a solo channel has its own.
+pub fn resolve(channel: &str, spec: &str) -> Result<Target, String> {
     let registry =
         std::env::var_os("BUZZ_FOLDERS").ok_or("Folders aren't set up on this server")?;
     let root =
         std::env::var_os("BUZZ_FOLDERS_ROOT").ok_or("Folders aren't set up on this server")?;
     let relay = std::env::var("BUZZ_RELAY_URL").map_err(|_| "no BUZZ_RELAY_URL")?;
     let text = fs::read_to_string(&registry).map_err(|e| format!("the Folders list: {e}"))?;
-    resolve_in(&text, &relay, Path::new(&root), spec, channel, |bound| {
-        crate::repo::channel_members(buzz, bound)
-            .map(|members| members.iter().any(|m| m.eq_ignore_ascii_case(sender)))
-    })
+    resolve_in(&text, &relay, Path::new(&root), spec, channel)
 }
 
 fn resolve_in(
@@ -76,7 +73,6 @@ fn resolve_in(
     root: &Path,
     spec: &str,
     channel: &str,
-    sender_in: impl Fn(&str) -> Result<bool, String>,
 ) -> Result<Target, String> {
     let rest = spec.strip_prefix(PREFIX).ok_or("not a Folder")?;
     let (name, path) = rest.split_once(':').unwrap_or((rest, ""));
@@ -92,10 +88,8 @@ fn resolve_in(
         .find(|f| f.community == community && f.name == name)
         .ok_or_else(|| format!("no Folder named `{name}`"))?;
     // On disk every Folder is reachable; only these are the request's to write.
-    if !entry.channel.eq_ignore_ascii_case(channel) && !sender_in(&entry.channel)? {
-        return Err(format!(
-            "the Folder `{name}` isn't bound to this channel or one you belong to"
-        ));
+    if !entry.channel.eq_ignore_ascii_case(channel) {
+        return Err(format!("the Folder `{name}` isn't bound to this channel"));
     }
     Ok(Target {
         name: name.to_string(),
@@ -236,30 +230,20 @@ mod tests {
     const REGISTRY: &str = r#"{"folders":[{"community":"buzz.example","name":"data","channel":"11111111-1111-1111-1111-111111111111"}]}"#;
 
     #[test]
-    fn writes_only_to_folders_of_the_request_channel_or_the_sender() {
+    fn writes_only_to_folders_of_the_request_channel() {
         let root = Path::new("/srv/f");
         let at = |relay: &str, spec: &str, channel: &str| {
-            resolve_in(REGISTRY, relay, root, spec, channel, |_| Ok(false))
+            resolve_in(REGISTRY, relay, root, spec, channel)
         };
         let t = at("wss://buzz.example", "folder:data:art/", CHANNEL).unwrap();
         assert_eq!(t.dir, Path::new("/srv/f/buzz.example/data"));
         assert_eq!(t.path, "art/");
+        // A DM, or any other channel, has no Folder of this one's.
         let dm = "22222222-2222-2222-2222-222222222222";
         assert!(at("wss://buzz.example", "folder:data:", dm).is_err());
         assert!(at("wss://other.example", "folder:data:", CHANNEL).is_err());
         assert!(at("wss://buzz.example", "folder:data:../x/", CHANNEL).is_err());
         assert!(at("wss://buzz.example", "folder:../data:", CHANNEL).is_err());
-        // From a DM, by a member of the Folder's channel.
-        let member = |bound: &str| Ok(bound == CHANNEL);
-        assert!(resolve_in(
-            REGISTRY,
-            "wss://buzz.example",
-            root,
-            "folder:data:",
-            dm,
-            member
-        )
-        .is_ok());
     }
 
     #[test]
