@@ -1,13 +1,19 @@
 # Builds the Linux x86_64 release a Buzz server installs (buzz-agents
-# server/vps: it takes the latest release), in the repository's layout.
-# Every push to the default branch builds one, and so does a server-<date>
-# tag (buzz-agents server/release.sh tags every repo).
+# server/vps: it takes the latest release): target/release/imagine-agent, and
+# the imagine CLI from sumit-m/grok-imagine-cli in grok-imagine-cli/ (its target/release/imagine,
+# models.ini, presets.ini), so a server needs this repository alone. Every
+# push to the default branch builds one, and so does a server-<date> tag
+# (buzz-agents server/release.sh) or a new grok-imagine-cli (its release workflow
+# dispatches cli-release here).
 name: Release
 
 on:
   push:
     branches: [master]
     tags: ["server-*"]
+  repository_dispatch:
+    types: [cli-release]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -23,11 +29,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: sumit-m/grok-imagine-cli
+          path: grok-imagine-cli
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --release --locked
+      - run: cargo build --release --locked
+        working-directory: grok-imagine-cli
       - name: Package
         run: |
-          tar -czf imagine-agent-linux-x86_64.tar.gz target/release/imagine-agent
+          tar -czf imagine-agent-linux-x86_64.tar.gz target/release/imagine-agent \
+            grok-imagine-cli/target/release/imagine grok-imagine-cli/models.ini grok-imagine-cli/presets.ini
           sha256sum imagine-agent-linux-x86_64.tar.gz > SHA256SUMS
       - name: Publish
         env:
@@ -36,7 +49,8 @@ jobs:
         run: |
           # A branch push is tagged here; a pushed server-* tag is used as it is.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag="server-$(date -u +%Y.%m.%d-%H%M)-${GITHUB_SHA::7}"; fi
-          gh release create "$tag" imagine-agent-linux-x86_64.tar.gz SHA256SUMS --target "$GITHUB_SHA" --title "$tag" --notes "Linux x86_64 build of $GITHUB_SHA."
+          cli="$(git -C grok-imagine-cli rev-parse --short HEAD)"
+          gh release create "$tag" imagine-agent-linux-x86_64.tar.gz SHA256SUMS --target "$GITHUB_SHA" --title "$tag" --notes "Linux x86_64 build of $GITHUB_SHA, with sumit-m/grok-imagine-cli $cli."
           # The newest 10 releases stay.
           gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[10:][] | .tagName' |
             xargs -r -n1 gh release delete --yes --cleanup-tag
