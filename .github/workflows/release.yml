@@ -1,6 +1,7 @@
 # Builds the Linux x86_64 release a Buzz server installs (buzz-agents
-# server/vps: it takes the latest release). Cut one by pushing a
-# server-<date> tag (buzz-agents server/release.sh tags every repo).
+# server/vps: it takes the latest release), in the repository's layout.
+# Cut one by pushing a server-<date> tag (buzz-agents server/release.sh
+# tags every repo).
 name: Release
 
 on:
@@ -20,9 +21,7 @@ jobs:
       - run: cargo build --release --locked
       - name: Package
         run: |
-          mkdir -p pkg
-          cp target/release/imagine-agent pkg/
-          tar -czf imagine-agent-linux-x86_64.tar.gz -C pkg .
+          tar -czf imagine-agent-linux-x86_64.tar.gz target/release/imagine-agent
           sha256sum imagine-agent-linux-x86_64.tar.gz > SHA256SUMS
       - name: Publish
         env:
