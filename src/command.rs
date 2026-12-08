@@ -1,6 +1,8 @@
 //! Turns a typed chat message into imagine CLI arguments plus the Buzz-only
 //! `--repo` flag, and says which attachments the command takes.
 
+use crate::job::is_repo_ref;
+
 /// Which of the message's attachments `job` adds to the command.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Attach {
@@ -64,8 +66,32 @@ const ALLOWED: [&str; 10] = [
 ];
 
 pub const USAGE: &str = "Usage: `@imagine <imagine command and flags> [--repo [<repo>:]<path>]`\n\
-e.g. `@imagine gen a red fox --aspect 16:9 --repo assets/` — every imagine flag except `--output` is passed through. \
+e.g. `@imagine gen a red fox --aspect 16:9 --repo assets/` — every imagine flag except `--output` is passed through; files come as attachments or `<repo>:<path>`. \
 `--repo folder:<name>:<path>` saves to a Folder bound to the channel instead.";
+
+/// Flags whose value names a file. Chat gives a file as an attachment or as
+/// `<repo>:<path>` in a repository bound to the channel, never as a path or
+/// URL: the agent's user can read every Folder of every channel it is in.
+const FILE_FLAGS: [&str; 3] = ["--image", "--src", "--ref"];
+
+fn refuse_paths(args: &[String]) -> Result<(), String> {
+    for (i, arg) in args.iter().enumerate() {
+        for flag in FILE_FLAGS {
+            let value = if arg == flag {
+                args.get(i + 1).map(String::as_str)
+            } else {
+                arg.strip_prefix(flag).and_then(|v| v.strip_prefix('='))
+            };
+            if value.is_some_and(|v| v.starts_with(['/', '\\', '~', '.']) || !is_repo_ref(v)) {
+                return Err(format!(
+                    "`{flag}` takes `<repo>:<path>` from a repository bound to this channel; \
+                     to use another file, attach it to your message."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 pub fn parse_request(
     content: &str,
@@ -115,6 +141,7 @@ pub fn parse_request(
             ALLOWED.join(", ")
         ));
     }
+    refuse_paths(&request.args)?;
     if request.has_flag("--proxy") {
         return Err("`--proxy` isn't available from chat.".into());
     }
@@ -289,6 +316,23 @@ mod tests {
     }
 
     #[test]
+    fn file_flags_take_only_repo_files() {
+        for refused in [
+            "@imagine gen --image /srv/buzz-folders/localhost:8443/x/a.png a hat",
+            "@imagine gen --image=https://cdn.example/a.png a hat",
+            "@imagine video-edit --src clip.mp4 slower",
+            "@imagine video a wave --ref /tmp/a.png",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+        let r = parse("@imagine gen --image art:img/cat.png add a hat").unwrap();
+        assert_eq!(
+            r.args,
+            ["gen", "--image", "art:img/cat.png", "add", "a", "hat"]
+        );
+    }
+
+    #[test]
     fn passes_args_through_and_extracts_repo() {
         let r = parse("@imagine gen \"a red fox\" --aspect 16:9 --repo art:assets/").unwrap();
         assert_eq!(r.args, ["gen", "a red fox", "--aspect", "16:9"]);
@@ -308,8 +352,11 @@ mod tests {
         );
         assert_eq!(attach("@imagine video-extend"), Attach::Source);
         assert_eq!(attach("@imagine video-edit add snow"), Attach::Source);
-        assert_eq!(attach("@imagine gen x --image a.png"), Attach::None);
-        assert_eq!(attach("@imagine video-edit --src c.mp4 x"), Attach::None);
+        assert_eq!(attach("@imagine gen x --image art:a.png"), Attach::None);
+        assert_eq!(
+            attach("@imagine video-edit --src art:c.mp4 x"),
+            Attach::None
+        );
         assert_eq!(attach("@imagine quota"), Attach::None);
     }
 
@@ -323,14 +370,12 @@ mod tests {
     }
 
     #[test]
-    fn mentions_quotes_paths_and_links() {
+    fn mentions_quotes_and_links() {
         let r = parse_request("@Imagine Bot gen fox", &[], Some("Imagine Bot")).unwrap();
         assert_eq!(r.args, ["gen", "fox"]);
         let r = parse("@imagine gen a cat\u{2019}s hat").unwrap();
         assert_eq!(r.args, ["gen", "a", "cat's", "hat"]);
-        let r = parse(r"@imagine gen --image C:\pics\cat.png add a hat").unwrap();
-        assert_eq!(r.args[2], r"C:\pics\cat.png");
-        let r = parse("@imagine gen --image <https://cdn.example/a.png?x=1> hat").unwrap();
+        let r = parse("@imagine gen like <https://cdn.example/a.png?x=1>").unwrap();
         assert_eq!(r.args[2], "https://cdn.example/a.png?x=1");
         let r = parse("@imagine gen `a fox` ~~old~~ *soft*").unwrap();
         assert_eq!(r.args, ["gen", "a", "fox", "old", "soft"]);

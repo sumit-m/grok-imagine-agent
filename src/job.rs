@@ -8,13 +8,11 @@ use serde_json::{json, Value};
 use crate::command::{self, Attach, Request};
 use crate::composer;
 use crate::prompt::Event;
-use crate::{folder, proc, repo, strip, terminal};
+use crate::{folder, proc, repo, result, strip, terminal};
 
 /// A video can take several minutes; imagine waits for it itself.
 const IMAGINE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const BUZZ_TIMEOUT: Duration = Duration::from_secs(180);
-const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
-const VIDEO_EXTENSIONS: [&str; 3] = ["mp4", "webm", "mov"];
 /// Grok's reference images for a video.
 const MAX_REFERENCES: usize = 14;
 /// Far longer than any job (see `IMAGINE_TIMEOUT`), so a folder this old was
@@ -119,27 +117,6 @@ impl Reply {
             cost: 0.0,
         }
     }
-}
-
-/// imagine's output without its `cost:` lines, and their sum: the cost is
-/// for the dashboard, not the channel.
-fn take_cost(printed: &str) -> (String, f64) {
-    let mut cost = 0.0;
-    let kept: Vec<&str> = printed
-        .lines()
-        .filter(|line| {
-            let usd = line
-                .trim()
-                .strip_prefix("cost: $")
-                .and_then(|rest| rest.split_whitespace().next())
-                .and_then(|n| n.parse::<f64>().ok());
-            if let Some(usd) = usd {
-                cost += usd;
-            }
-            usd.is_none()
-        })
-        .collect();
-    (kept.join("\n"), cost)
 }
 
 /// How the attachments reach imagine: the flags to add, the uploads used (for
@@ -337,6 +314,7 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
             out_dir.to_string_lossy(),
             std::path::MAIN_SEPARATOR
         ));
+        args.push("--json".into());
     }
 
     let mut cmd = proc::command(&config.imagine);
@@ -360,8 +338,10 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
         }
     };
 
-    let printed = without_lines_mentioning(&terminal::clean(&output.combined()), work);
-    let (printed, cost) = take_cost(&printed);
+    let printed = without_lines_mentioning(
+        &result::readable(&terminal::clean(&output.combined())),
+        work,
+    );
     if output.timed_out {
         notes.push(format!(
             "Stopped waiting after {} minutes.",
@@ -374,7 +354,9 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
         ));
     }
 
-    let (media, sidecars) = produced_files(&out_dir);
+    let made = result::parse(&output.stdout).unwrap_or_default();
+    let cost = made.cost.unwrap_or(0.0);
+    let (media, sidecars) = (made.media, made.sidecars);
     if let Some(voices) = &request.panel_voices {
         restore_buzz_references(&sidecars, voices);
     }
@@ -405,10 +387,14 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
 
     // Buzz Desktop shows an image's or video's prompt, settings, sources and
     // repo location in a sidebar built from the sidecar, so the reply carries
-    // only notes (a failed save among them). The commit message is built from
-    // the output.
+    // only notes (a failed save among them). The commit message sums up the
+    // sidecar.
     if let Some(spec) = request.repo.take() {
-        let message = commit_message(&printed, &event.content);
+        let summary = sidecars
+            .first()
+            .map(|s| result::summary(s))
+            .unwrap_or_default();
+        let message = commit_message(&summary, &event.content);
         let save = Save {
             media: &media,
             sidecars: &sidecars,
@@ -587,6 +573,12 @@ fn annotate_sidecars(sidecars: &[PathBuf], origin: &Value) {
             continue;
         };
         sidecar["buzz"] = origin.clone();
+        // imagine's own `sources` and `references` name the agent's temp
+        // copies; `buzz.sources` names the uploads they came from.
+        if let Some(fields) = sidecar.as_object_mut() {
+            fields.remove("sources");
+            fields.remove("references");
+        }
         if let Ok(out) = serde_json::to_string_pretty(&sidecar) {
             let _ = std::fs::write(path, out);
         }
@@ -667,7 +659,7 @@ fn image_values(args: &[String]) -> Vec<(usize, &'static str, String)> {
 }
 
 /// `<repo>:<path>`, as opposed to a local path such as `C:\pics\a.png`.
-fn is_repo_ref(value: &str) -> bool {
+pub(crate) fn is_repo_ref(value: &str) -> bool {
     let bytes = value.as_bytes();
     let drive_path = bytes.len() >= 2
         && bytes[0].is_ascii_alphabetic()
@@ -737,32 +729,6 @@ fn download(
     } else {
         Err(out.failure_text())
     }
-}
-
-fn has_extension(path: &Path, extensions: &[&str]) -> bool {
-    path.extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .is_some_and(|ext| extensions.contains(&ext.as_str()))
-}
-
-/// The images or videos imagine saved, and their sidecars.
-fn produced_files(out_dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut media = Vec::new();
-    let mut sidecars = Vec::new();
-    let Ok(entries) = std::fs::read_dir(out_dir) else {
-        return (media, sidecars);
-    };
-    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
-        if has_extension(&path, &["json"]) {
-            sidecars.push(path);
-        } else if has_extension(&path, &IMAGE_EXTENSIONS) || has_extension(&path, &VIDEO_EXTENSIONS)
-        {
-            media.push(path);
-        }
-    }
-    media.sort();
-    sidecars.sort();
-    (media, sidecars)
 }
 
 /// Metadata-free copies of the images and videos for posting; the originals
@@ -962,7 +928,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sidecar = dir.join("h1.json");
         let other = dir.join("h2.json");
-        std::fs::write(&sidecar, "\u{feff}{\"prompt\":\"a fox\"}").unwrap();
+        std::fs::write(
+            &sidecar,
+            "\u{feff}{\"prompt\":\"a fox\",\"sources\":[\"/tmp/imagine-agent/x/video1.mp4\"]}",
+        )
+        .unwrap();
         std::fs::write(&other, "[1, 2]").unwrap();
         let origin = json!({ "mode": "edit", "repo": "owner/site" });
         annotate_sidecars(&[sidecar.clone(), other.clone()], &origin);
@@ -970,6 +940,7 @@ mod tests {
         let written: Value = serde_json::from_str(&read(&sidecar)).unwrap();
         assert_eq!(written["prompt"], "a fox");
         assert_eq!(written["buzz"], origin);
+        assert!(written.get("sources").is_none());
         assert_eq!(read(&other), "[1, 2]");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -992,37 +963,12 @@ mod tests {
     }
 
     #[test]
-    fn produced_files_keep_images_and_videos() {
-        let dir = std::env::temp_dir().join(format!("imagine-out-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for name in ["a.jpg", "a.json", "b.mp4", "b.json", "notes.txt"] {
-            std::fs::write(dir.join(name), "x").unwrap();
-        }
-        let (media, sidecars) = produced_files(&dir);
-        assert_eq!(media, [dir.join("a.jpg"), dir.join("b.mp4")]);
-        assert_eq!(sidecars, [dir.join("a.json"), dir.join("b.json")]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn repo_refs_versus_local_paths() {
         assert!(is_repo_ref("site:img/fox.jpg"));
         assert!(!is_repo_ref(r"C:\pics\a.png"));
         assert!(!is_repo_ref("d:/pics/a.png"));
         assert!(!is_repo_ref("pics/a.png"));
         assert!(!is_repo_ref("https://cdn/x.png"));
-    }
-
-    #[test]
-    fn cost_lines_are_summed_and_left_out_of_the_reply() {
-        let printed =
-            "grok-imagine-video-1.5 720p 6s video\ncost: $0.85 (estimate)\nsaved: /tmp/a.mp4";
-        let (kept, cost) = take_cost(printed);
-        assert_eq!(
-            kept,
-            "grok-imagine-video-1.5 720p 6s video\nsaved: /tmp/a.mp4"
-        );
-        assert!((cost - 0.85).abs() < 1e-9);
     }
 
     #[test]

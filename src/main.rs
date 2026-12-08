@@ -17,6 +17,7 @@ mod proc;
 mod prompt;
 mod relay_menu;
 mod repo;
+mod result;
 mod strip;
 mod terminal;
 

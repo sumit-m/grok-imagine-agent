@@ -63,7 +63,10 @@ Without the panel, the message is an imagine command line:
 @imagine gen a red fox --aspect 16:9 --repo assets/
 ```
 
-Every imagine flag except `--output` passes through; `--repo` is the agent's own.
+Every imagine flag except `--output` and `--proxy` passes through; `--repo` is the
+agent's own. `--image`, `--src` and `--ref` take only `<repo>:<path>` from a
+repository bound to the channel: a local path or URL is refused, since the agent
+can read every Folder of every channel it is in.
 Attached images go to `generate` as `--image`, the first to `video` as its frame,
 and an attached video to `video-extend` / `video-edit` as `--src`.
 
