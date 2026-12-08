@@ -87,7 +87,8 @@ impl Attachment {
     }
 }
 
-pub fn run(config: &Config, event: &Event, reply_to: Option<&str>) {
+/// Posts the reply and returns the job's estimated cost in USD.
+pub fn run(config: &Config, event: &Event, reply_to: Option<&str>) -> f64 {
     let work = config.work_root.join(&event.id[..16.min(event.id.len())]);
     let _ = std::fs::remove_dir_all(&work);
     let message = match std::fs::create_dir_all(work.join("out")) {
@@ -97,13 +98,17 @@ pub fn run(config: &Config, event: &Event, reply_to: Option<&str>) {
             work.display()
         )),
     };
+    let cost = message.cost;
     post(config, event, reply_to, message);
     let _ = std::fs::remove_dir_all(&work);
+    cost
 }
 
 struct Reply {
     content: String,
     files: Vec<PathBuf>,
+    /// imagine's estimated cost, in USD.
+    cost: f64,
 }
 
 impl Reply {
@@ -111,8 +116,30 @@ impl Reply {
         Reply {
             content,
             files: Vec::new(),
+            cost: 0.0,
         }
     }
+}
+
+/// imagine's output without its `cost:` lines, and their sum: the cost is
+/// for the dashboard, not the channel.
+fn take_cost(printed: &str) -> (String, f64) {
+    let mut cost = 0.0;
+    let kept: Vec<&str> = printed
+        .lines()
+        .filter(|line| {
+            let usd = line
+                .trim()
+                .strip_prefix("cost: $")
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|n| n.parse::<f64>().ok());
+            if let Some(usd) = usd {
+                cost += usd;
+            }
+            usd.is_none()
+        })
+        .collect();
+    (kept.join("\n"), cost)
 }
 
 /// How the attachments reach imagine: the flags to add, the uploads used (for
@@ -334,6 +361,7 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
     };
 
     let printed = without_lines_mentioning(&terminal::clean(&output.combined()), work);
+    let (printed, cost) = take_cost(&printed);
     if output.timed_out {
         notes.push(format!(
             "Stopped waiting after {} minutes.",
@@ -368,7 +396,11 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
         } else {
             content
         };
-        return Reply { content, files };
+        return Reply {
+            content,
+            files,
+            cost,
+        };
     }
 
     // Buzz Desktop shows an image's or video's prompt, settings, sources and
@@ -394,6 +426,7 @@ fn handle(config: &Config, event: &Event, work: &Path) -> Reply {
     Reply {
         content: notes.join("\n"),
         files,
+        cost,
     }
 }
 
@@ -978,6 +1011,18 @@ mod tests {
         assert!(!is_repo_ref("d:/pics/a.png"));
         assert!(!is_repo_ref("pics/a.png"));
         assert!(!is_repo_ref("https://cdn/x.png"));
+    }
+
+    #[test]
+    fn cost_lines_are_summed_and_left_out_of_the_reply() {
+        let printed =
+            "grok-imagine-video-1.5 720p 6s video\ncost: $0.85 (estimate)\nsaved: /tmp/a.mp4";
+        let (kept, cost) = take_cost(printed);
+        assert_eq!(
+            kept,
+            "grok-imagine-video-1.5 720p 6s video\nsaved: /tmp/a.mp4"
+        );
+        assert!((cost - 0.85).abs() < 1e-9);
     }
 
     #[test]
