@@ -250,12 +250,16 @@ pub fn save(
     let refspec = |commit: &str| format!("{commit}:refs/heads/{}", repo.branch);
     let mut commit = commit_on(&clone, base.as_deref(), &entries, message)?;
     if let Err(first) = git(&clone, &["push", "-q", "origin", &refspec(&commit)]) {
-        // The branch moved on: rebuild the same commit on its new tip.
-        base =
-            Some(fetch_tip(&clone, &repo.branch).map_err(|_| format!("push rejected: {first}"))?);
-        commit = commit_on(&clone, base.as_deref(), &entries, message)?;
-        git(&clone, &["push", "-q", "origin", &refspec(&commit)])
-            .map_err(|second| format!("push rejected: {second}"))?;
+        let tip = fetch_tip(&clone, &repo.branch).map_err(|_| format!("push rejected: {first}"))?;
+        // A push whose answer was lost ("outcome unknown") may have landed:
+        // then the branch already holds this commit and nothing is left to do.
+        if git(&clone, &["merge-base", "--is-ancestor", &commit, &tip]).is_err() {
+            // The branch moved on: rebuild the same commit on its new tip.
+            base = Some(tip);
+            commit = commit_on(&clone, base.as_deref(), &entries, message)?;
+            git(&clone, &["push", "-q", "origin", &refspec(&commit)])
+                .map_err(|second| format!("push rejected: {second}"))?;
+        }
     }
 
     Ok(Saved {
