@@ -2,7 +2,7 @@
 # server/vps: it takes the latest release): target/release/imagine-agent, and
 # the imagine CLI from sumit-m/grok-imagine-cli in grok-imagine-cli/ (its target/release/imagine,
 # models.ini, presets.ini), so a server needs this repository alone. Every
-# push to the default branch builds one, and so does a server-<date> tag
+# push to the default branch builds one, and so does a imagine-<date> tag
 # (buzz-agents server/release.sh) or a new grok-imagine-cli (its release workflow
 # dispatches cli-release here).
 name: Release
@@ -10,7 +10,7 @@ name: Release
 on:
   push:
     branches: [master]
-    tags: ["server-*"]
+    tags: ["imagine-*"]
   repository_dispatch:
     types: [cli-release]
   workflow_dispatch:
@@ -47,8 +47,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # A branch push is tagged here; a pushed server-* tag is used as it is.
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag="server-$(date -u +%Y.%m.%d-%H%M)-${GITHUB_SHA::7}"; fi
+          # A branch push is tagged here; a pushed imagine-* tag is used as it is.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag="imagine-$(date -u +%Y.%m.%d-%H%M)-${GITHUB_SHA::7}"; fi
           cli="$(git -C grok-imagine-cli rev-parse --short HEAD)"
           gh release create "$tag" imagine-agent-linux-x86_64.tar.gz SHA256SUMS --target "$GITHUB_SHA" --title "$tag" --notes "Linux x86_64 build of $GITHUB_SHA, with sumit-m/grok-imagine-cli $cli."
           # The newest 10 releases stay.
